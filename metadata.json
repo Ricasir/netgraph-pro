@@ -1,0 +1,5 @@
+{
+  "name": "NetGraph Pro",
+  "description": "A three-tier architecture network topology visualizer separating data, logic, and presentation layers.",
+  "requestFramePermissions": []
+}
