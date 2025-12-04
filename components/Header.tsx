@@ -1,5 +1,5 @@
 import React from 'react';
-import { Activity, Upload, Plus, Search, Save, FileJson, LayoutGrid, Network, AlertTriangle, CheckCircle, AlertOctagon, Eye, Route, X, Wand2, MonitorSmartphone, FileSearch, BarChart3 } from 'lucide-react';
+import { Activity, Upload, Plus, Search, Save, FileJson, LayoutGrid, Network, AlertTriangle, CheckCircle, AlertOctagon, Eye, Route, X, Wand2, MonitorSmartphone, FileSearch, BarChart3, Layers } from 'lucide-react';
 import { AuditFilterType, ViewModeType } from '../hooks/useGraphCalculations';
 
 interface HeaderProps {
@@ -8,14 +8,13 @@ interface HeaderProps {
   onOpenFile: () => void;
   onExport: () => void;
   onOpenCreate: () => void;
-  onCloseFile: () => void; 
+  onCloseFile: () => void;
   onImportScan: (e: React.ChangeEvent<HTMLInputElement>) => void;
   // NUEVA PROP
   onOpenDashboard: () => void;
 
   currentFileName: string | null;
   isSaving: boolean;
-  
   viewMode: ViewModeType;
   setViewMode: (mode: ViewModeType) => void;
   
@@ -28,7 +27,6 @@ interface HeaderProps {
   setIsPathMode: (val: boolean) => void;
   pathSource: string | null;
   pathTarget: string | null;
-
   isMagicMode: boolean;
   setIsMagicMode: (val: boolean) => void;
   magicSource: string | null;
@@ -61,7 +59,6 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   
   const scanInputRef = React.useRef<HTMLInputElement>(null);
-
   return (
     <div className="bg-slate-800 p-4 shadow-md flex flex-wrap gap-4 items-center justify-between z-10 border-b border-slate-700">
       <div className="flex items-center gap-2">
@@ -85,7 +82,7 @@ export const Header: React.FC<HeaderProps> = ({
 
          {/* MAGIC CONNECT */}
          <div className="flex items-center gap-2">
-            {isMagicMode && (
+             {isMagicMode && (
                 <span className="text-xs font-mono text-purple-400 animate-pulse hidden xl:block mr-2">
                     {magicSource ? `Source: ${magicSource} -> Select Target...` : 'Select Source Node...'}
                 </span>
@@ -109,7 +106,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* PATHFINDING */}
         <div className="flex items-center gap-2">
             {isPathMode && (
-                <span className="text-xs font-mono text-cyan-400 animate-pulse hidden xl:block mr-2">
+                 <span className="text-xs font-mono text-cyan-400 animate-pulse hidden xl:block mr-2">
                     {pathSource ? `From: ${pathSource}` : 'Select Source...'} 
                     {' -> '} 
                     {pathTarget ? `To: ${pathTarget}` : (pathSource ? 'Select Target...' : '')}
@@ -159,9 +156,21 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* VIEW TOGGLES */}
         <div className="flex bg-slate-900 rounded-lg p-1 border border-slate-600 mr-2">
-            <button onClick={() => setViewMode('zone')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'zone' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by Zones"> <Network className="w-3 h-3" /> <span className="hidden lg:inline">Zones</span> </button>
-            <button onClick={() => setViewMode('ip')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'ip' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by IPs"> <MonitorSmartphone className="w-3 h-3" /> <span className="hidden lg:inline">IPs</span> </button>
-            <button onClick={() => setViewMode('service')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'service' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by Services"> <LayoutGrid className="w-3 h-3" /> <span className="hidden lg:inline">Services</span> </button>
+            <button onClick={() => setViewMode('zone')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'zone' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by Zones"> 
+                <Network className="w-3 h-3" /> <span className="hidden lg:inline">Zones</span> 
+            </button>
+            
+            {/* NUEVO BOTÓN TREE (JERARQUÍA) */}
+            <button onClick={() => setViewMode('hierarchy')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'hierarchy' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Hierarchical Tree View"> 
+                <Layers className="w-3 h-3" /> <span className="hidden lg:inline">Tree</span> 
+            </button>
+
+            <button onClick={() => setViewMode('ip')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'ip' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by IPs"> 
+                <MonitorSmartphone className="w-3 h-3" /> <span className="hidden lg:inline">IPs</span> 
+            </button>
+            <button onClick={() => setViewMode('service')} className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${viewMode === 'service' ? 'bg-slate-700 text-white shadow' : 'text-slate-400 hover:text-slate-200'}`} title="Group by Services"> 
+                <LayoutGrid className="w-3 h-3" /> <span className="hidden lg:inline">Services</span> 
+            </button>
         </div>
 
         {/* DASHBOARD BUTTON (NUEVO) */}

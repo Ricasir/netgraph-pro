@@ -1,6 +1,6 @@
 // 1. IMPORTS
-import React, { useMemo } from 'react';
-import { ArrowRight, Network, Pencil, X, AlertOctagon, AlertTriangle, ShieldCheck, Siren } from 'lucide-react';
+import React, { useMemo, useState, useEffect } from 'react';
+import { ArrowRight, Network, Pencil, X, AlertOctagon, AlertTriangle, ShieldCheck, Siren, Save } from 'lucide-react';
 import { NodeData, LinkData, Policy } from '../types';
 import { getColor, getCategoryIcon, analyzeRisk } from '../utils/graphHelpers';
 
@@ -13,6 +13,8 @@ interface DetailsPanelProps {
   onClose: () => void;
   onSelectLink: (link: LinkData) => void;
   onEditPolicy: (policy: Policy) => void;
+  // NUEVA PROP: Para guardar la IP manual
+  onUpdateNode: (id: string, data: { subnet: string | null }) => void;
 }
 
 // 3. COMPONENTE
@@ -23,13 +25,31 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
   links,
   onClose,
   onSelectLink,
-  onEditPolicy
+  onEditPolicy,
+  onUpdateNode
 }) => {
-  if (!selectedNodeId && !selectedLink) return null;
+  
+  // --- HOOKS PRIMERO (Siempre antes de cualquier return) ---
 
-  // 4. LÓGICA DE AUDITORÍA (RISK REPORT)
+  // 1. Estado para el input de edición manual de IP
+  const [manualSubnet, setManualSubnet] = useState('');
+
+  // 2. Sincronizar el input cuando cambia la selección de nodo
+  useEffect(() => {
+    if (selectedNodeId) {
+      const node = nodes.find(n => n.id === selectedNodeId);
+      setManualSubnet(node?.subnet || '');
+    }
+  }, [selectedNodeId, nodes]);
+
+  // 3. Lógica de Auditoría (Risk Report)
   const riskReport = useMemo(() => {
+      // Valor por defecto seguro si no hay selección
       const report: { level: string; reasons: string[] } = { level: 'LOW', reasons: [] };
+      
+      // Si no hay selección, retornamos el default sin calcular nada más
+      if (!selectedLink && !selectedNodeId) return report;
+
       let policiesToCheck: Policy[] = [];
 
       if (selectedLink) {
@@ -70,22 +90,31 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
       return report;
   }, [selectedNodeId, selectedLink, links]);
 
+  // --- HELPER FUNCTIONS ---
+  const handleSaveNodeData = () => {
+      if (selectedNodeId) {
+          // Guardar vacío como null para limpiar
+          const val = manualSubnet.trim() === '' ? null : manualSubnet.trim();
+          onUpdateNode(selectedNodeId, { subnet: val });
+      }
+  };
+
+  // --- RENDERIZADO CONDICIONAL (AHORA ES SEGURO HACERLO AQUÍ) ---
+  if (!selectedNodeId && !selectedLink) return null;
+
   // 5. RENDERIZADO DE HEADER DE RIESGO
   const renderRiskHeader = () => {
       if (riskReport.level === 'LOW') return null;
-
       const colors = {
           CRITICAL: 'bg-red-900/50 border-red-500 text-red-200',
           HIGH: 'bg-orange-900/50 border-orange-500 text-orange-200',
           MEDIUM: 'bg-yellow-900/50 border-yellow-500 text-yellow-200'
       };
-      
       const icons = {
           CRITICAL: <AlertOctagon className="w-6 h-6 animate-pulse text-red-500" />,
           HIGH: <AlertTriangle className="w-6 h-6 text-orange-500" />,
           MEDIUM: <Siren className="w-6 h-6 text-yellow-500" />
       };
-
       // @ts-ignore
       const styleClass = colors[riskReport.level];
       // @ts-ignore
@@ -151,8 +180,8 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                   {selectedLink.serviceList.map((svc, idx) => (
                       <span key={idx} className={`px-2 py-1 border rounded text-xs font-mono font-bold ${
                           svc.toLowerCase().includes('telnet') || svc.toLowerCase().includes('any') 
-                          ? 'bg-red-900/40 border-red-500 text-red-400' 
-                          : 'bg-slate-900 border-slate-600 text-emerald-300'
+                              ? 'bg-red-900/40 border-red-500 text-red-400' 
+                              : 'bg-slate-900 border-slate-600 text-emerald-300'
                       }`}>
                           {svc}
                       </span>
@@ -163,6 +192,7 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
             Policies ({selectedLink.policies.length})
           </h3>
+
           <ul className="space-y-2 flex-1 overflow-y-auto pr-2">
             {selectedLink.policies.map((policy, idx) => (
               <li key={idx} className="bg-slate-700/70 p-3 rounded-lg text-sm border-l-4 border-emerald-500 hover:bg-slate-700 transition-colors group relative">
@@ -204,11 +234,26 @@ export const DetailsPanel: React.FC<DetailsPanelProps> = ({
                       {selectedNodeId}
                   </h2>
                   <p className="text-slate-400 text-sm">Network Zone</p>
-                  {nodes.find(n => n.id === selectedNodeId)?.subnet && (
-                      <p className="text-emerald-500 font-mono text-xs mt-1 bg-emerald-900/30 px-2 py-1 rounded inline-block">
-                           {nodes.find(n => n.id === selectedNodeId)?.subnet}
-                      </p>
-                  )}
+                  
+                  {/* --- SECCIÓN DE EDICIÓN MANUAL DE IP (NUEVA) --- */}
+                  <div className="mt-2 flex gap-1 items-center">
+                      <input 
+                        type="text" 
+                        value={manualSubnet}
+                        onChange={(e) => setManualSubnet(e.target.value)}
+                        placeholder="Add IP/Subnet..."
+                        className="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-xs text-slate-200 w-32 focus:border-emerald-500 focus:outline-none font-mono"
+                      />
+                      <button 
+                        onClick={handleSaveNodeData}
+                        className="p-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded shadow-md transition-colors"
+                        title="Save Manual IP"
+                      >
+                        <Save className="w-3 h-3" />
+                      </button>
+                  </div>
+                  {/* ----------------------------------------------- */}
+
                 </div>
              </div>
              <button onClick={onClose} className="text-slate-400 hover:text-white">

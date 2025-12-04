@@ -1,7 +1,6 @@
-// 1. IMPORTS
 import { useMemo } from 'react';
 import { Policy, NodeData, LinkData } from '../types';
-import { cleanName, extractSubnet, getColor, analyzeRisk, getRiskColor } from '../utils/graphHelpers';
+import { cleanName, extractSubnet, getColor, analyzeRisk, getRiskColor, getHierarchyLevel } from '../utils/graphHelpers';
 
 // 2. TIPOS LOCALES
 interface GraphResult {
@@ -10,14 +9,13 @@ interface GraphResult {
   filteredNodes: NodeData[];
 }
 
-export type ViewModeType = 'zone' | 'service' | 'ip';
+export type ViewModeType = 'zone' | 'service' | 'ip' | 'hierarchy';
 export type AuditFilterType = 'ALL' | 'SAFE' | 'REVIEW' | 'CRITICAL';
 
 // 3. CONFIGURACIÓN DE FÍSICA
-const ITERATIONS = 150; 
-const REPULSION = 8000; 
+const ITERATIONS = 150;
+const REPULSION = 8000;
 const SPRING_LENGTH = 120; 
-const CENTER_GRAVITY = 0.08; 
 
 // 4. HOOK PRINCIPAL
 export function useGraphCalculations(
@@ -28,10 +26,11 @@ export function useGraphCalculations(
   isAuditMode: boolean,
   auditFilter: AuditFilterType,
   highlightedPath: string[] | null,
-  selectedNodeId: string | null 
+  selectedNodeId: string | null,
+  nodeOverrides: Record<string, { subnet: string | null }> = {}
 ): GraphResult {
   
-  // 5. CÁLCULO DEL "UNIVERSO" (TODOS LOS DATOS)
+  // 5. CÁLCULO DEL "UNIVERSO"
   const universe = useMemo(() => {
       const allNodes = new Map<string, NodeData>();
       const ipToZoneMap: Record<string, string> = {}; 
@@ -43,10 +42,9 @@ export function useGraphCalculations(
           const src = viewMode === 'ip' ? (p.Source && !p.Source.includes('any') ? cleanName(p.Source) : cleanName(p.From)) : cleanName(p.From);
           const dst = viewMode === 'ip' ? (p.Destination && !p.Destination.includes('any') ? cleanName(p.Destination) : cleanName(p.To)) : cleanName(p.To);
           
-          if (!allNodes.has(src)) allNodes.set(src, { id: src, subnet: null, x:0, y:0, color: '' });
-          if (!allNodes.has(dst)) allNodes.set(dst, { id: dst, subnet: null, x:0, y:0, color: '' });
+          if (src && !allNodes.has(src)) allNodes.set(src, { id: src, subnet: null, x:0, y:0, color: '' });
+          if (dst && !allNodes.has(dst)) allNodes.set(dst, { id: dst, subnet: null, x:0, y:0, color: '' });
       });
-
       return { 
           nodes: Array.from(allNodes.values()).sort((a,b) => a.id.localeCompare(b.id)),
           ipToZoneMap 
@@ -55,18 +53,24 @@ export function useGraphCalculations(
 
   // 6. CÁLCULO DEL SUB-GRAFO VISIBLE
   const { visibleNodes, visibleLinks } = useMemo(() => {
-      // 6.1 Lógica Especial para Modo IP (Ego Graph)
-      if (viewMode === 'ip') {
+      
+      // 6.1 Lógica "Ego Graph" (Foco en Selección) - APLICA A IP Y HIERARCHY
+      if (viewMode === 'ip' || viewMode === 'hierarchy') {
           if (!selectedNodeId) return { visibleNodes: [], visibleLinks: [] };
 
           const activeNodes = new Map<string, NodeData>();
           const activeLinks: LinkData[] = [];
           
           const addNode = (id: string, isZone: boolean) => {
+              if (!id) return; 
               if (!activeNodes.has(id)) {
+                  const override = nodeOverrides[id];
+                  let subnetDisplay = isZone ? 'ZONE' : 'DEVICE';
+                  if (override && override.subnet) subnetDisplay = override.subnet;
+
                   activeNodes.set(id, { 
                       id, 
-                      subnet: isZone ? 'ZONE' : 'DEVICE', 
+                      subnet: subnetDisplay, 
                       x: 400, y: 350, 
                       color: getColor(id),
                       maxRiskLevel: 0
@@ -76,18 +80,20 @@ export function useGraphCalculations(
 
           addNode(selectedNodeId, false);
 
-          // Zona Madre
           const parentZone = universe.ipToZoneMap[selectedNodeId];
           if (parentZone) {
               addNode(parentZone, true);
-              activeLinks.push({ 
-                  source: parentZone, target: selectedNodeId, 
-                  sourceNode: activeNodes.get(parentZone)!, targetNode: activeNodes.get(selectedNodeId)!, 
-                  policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8' 
-              });
+              const sNode = activeNodes.get(parentZone);
+              const tNode = activeNodes.get(selectedNodeId);
+              if (sNode && tNode) {
+                  activeLinks.push({ 
+                      source: parentZone, target: selectedNodeId, 
+                      sourceNode: sNode, targetNode: tNode, 
+                      policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8' 
+                  });
+              }
           }
 
-          // Conexiones
           policies.forEach(p => {
               if (p.Action !== 'ACCEPT') return;
               const pSrc = p.Source ? cleanName(p.Source) : '';
@@ -95,55 +101,77 @@ export function useGraphCalculations(
               const pFrom = cleanName(p.From);
               const pTo = cleanName(p.To);
 
-              // Origen
-              if (pSrc === selectedNodeId || (pSrc === '' && pFrom === selectedNodeId)) {
+              // Origen -> Destino
+              // MODIFICADO: Aceptamos si coincide la IP (pSrc) O si coincide la Zona (pFrom)
+              if (pSrc === selectedNodeId || pFrom === selectedNodeId) {
                   const targetId = pDst && !pDst.includes('any') ? pDst : pTo;
-                  if (targetId === selectedNodeId) return; 
-                  addNode(targetId, false);
-                  activeLinks.push({
-                      source: selectedNodeId, target: targetId,
-                      sourceNode: activeNodes.get(selectedNodeId)!, targetNode: activeNodes.get(targetId)!,
-                      policies: [p], serviceList: p.Service.split(' '), color: undefined
-                  });
-                  // Zona Vecino
-                  const neighborZone = universe.ipToZoneMap[targetId] || pTo;
-                  if (neighborZone && neighborZone !== targetId) {
-                      addNode(neighborZone, true);
-                      activeLinks.push({
-                          source: targetId, target: neighborZone,
-                          sourceNode: activeNodes.get(targetId)!, targetNode: activeNodes.get(neighborZone)!,
-                          policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8'
-                      });
+                  if (targetId && targetId !== selectedNodeId) {
+                      addNode(targetId, false);
+                      
+                      const sNode = activeNodes.get(selectedNodeId);
+                      const tNode = activeNodes.get(targetId);
+
+                      if (sNode && tNode) {
+                          activeLinks.push({
+                              source: selectedNodeId, target: targetId,
+                              sourceNode: sNode, targetNode: tNode,
+                              policies: [p], serviceList: p.Service.split(' '), color: undefined
+                          });
+                      }
+
+                      const neighborZone = universe.ipToZoneMap[targetId] || pTo;
+                      if (neighborZone && neighborZone !== targetId) {
+                          addNode(neighborZone, true);
+                          const nzNode = activeNodes.get(neighborZone);
+                          if (tNode && nzNode) {
+                              activeLinks.push({
+                                  source: targetId, target: neighborZone,
+                                  sourceNode: tNode, targetNode: nzNode,
+                                  policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8'
+                              });
+                          }
+                      }
                   }
               }
-              // Destino
-              if (pDst === selectedNodeId || (pDst === '' && pTo === selectedNodeId)) {
+              
+              // Destino <- Origen
+              // MODIFICADO: Aceptamos si coincide la IP (pDst) O si coincide la Zona (pTo)
+              if (pDst === selectedNodeId || pTo === selectedNodeId) {
                   const sourceId = pSrc && !pSrc.includes('any') ? pSrc : pFrom;
-                  if (sourceId === selectedNodeId) return;
-                  addNode(sourceId, false);
-                  activeLinks.push({
-                      source: sourceId, target: selectedNodeId,
-                      sourceNode: activeNodes.get(sourceId)!, targetNode: activeNodes.get(selectedNodeId)!,
-                      policies: [p], serviceList: p.Service.split(' '), color: undefined
-                  });
-                  // Zona Vecino
-                  const neighborZone = universe.ipToZoneMap[sourceId] || pFrom;
-                  if (neighborZone && neighborZone !== sourceId) {
-                      addNode(neighborZone, true);
-                      activeLinks.push({
-                          source: neighborZone, target: sourceId,
-                          sourceNode: activeNodes.get(neighborZone)!, targetNode: activeNodes.get(sourceId)!,
-                          policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8'
-                      });
+                  if (sourceId && sourceId !== selectedNodeId) {
+                      addNode(sourceId, false);
+
+                      const sNode = activeNodes.get(sourceId);
+                      const tNode = activeNodes.get(selectedNodeId);
+
+                      if (sNode && tNode) {
+                          activeLinks.push({
+                              source: sourceId, target: selectedNodeId,
+                              sourceNode: sNode, targetNode: tNode,
+                              policies: [p], serviceList: p.Service.split(' '), color: undefined
+                          });
+                      }
+
+                      const neighborZone = universe.ipToZoneMap[sourceId] || pFrom;
+                      if (neighborZone && neighborZone !== sourceId) {
+                          addNode(neighborZone, true);
+                          const nzNode = activeNodes.get(neighborZone);
+                          if (sNode && nzNode) {
+                              activeLinks.push({
+                                  source: neighborZone, target: sourceId,
+                                  sourceNode: nzNode, targetNode: sNode,
+                                  policies: [], serviceList: ['BELONGS_TO'], color: '#94a3b8'
+                              });
+                          }
+                      }
                   }
               }
           });
-
           return { visibleNodes: Array.from(activeNodes.values()), visibleLinks: activeLinks };
       }
 
       // 6.2 Lógica Estándar (Zone / Service)
-      const nodeSet = new Map<string, NodeData>(); 
+      const nodeSet = new Map<string, NodeData>();
       const linkMap: Record<string, any> = {};
 
       policies.forEach((p) => {
@@ -161,19 +189,21 @@ export function useGraphCalculations(
         const services = p.Service ? p.Service.split(' ') : ['Unspecified'];
         
         const processLink = (srcName: string, tgtName: string, svcName: string) => {
-            // CORREGIDO: Inicialización completa de NodeData con valores por defecto
+            if (!srcName || !tgtName) return; 
             if (!nodeSet.has(srcName)) nodeSet.set(srcName, { id: srcName, subnet: null, maxRiskLevel: 0, x: 0, y: 0, color: '' });
             if (!nodeSet.has(tgtName)) nodeSet.set(tgtName, { id: tgtName, subnet: null, maxRiskLevel: 0, x: 0, y: 0, color: '' });
-            
             const sNode = nodeSet.get(srcName)!;
             const tNode = nodeSet.get(tgtName)!;
             sNode.maxRiskLevel = Math.max(sNode.maxRiskLevel || 0, riskScore);
             tNode.maxRiskLevel = Math.max(tNode.maxRiskLevel || 0, riskScore);
-
-            const sourceIp = extractSubnet(p.Source);
-            const destIp = extractSubnet(p.Destination);
+            
+            const sOverride = nodeOverrides[srcName];
+            const tOverride = nodeOverrides[tgtName];
+            const sourceIp = sOverride?.subnet || extractSubnet(p.Source);
+            const destIp = tOverride?.subnet || extractSubnet(p.Destination);
+            
             if (sourceIp) sNode.subnet = sourceIp;
-            if (destIp && viewMode === 'zone') tNode.subnet = destIp;
+            if (destIp && (viewMode === 'zone')) tNode.subnet = destIp;
 
             const key = `${srcName}->${tgtName}`;
             if (!linkMap[key]) linkMap[key] = { source: srcName, target: tgtName, policies: [], services: new Set(), maxRisk: 0 };
@@ -190,7 +220,6 @@ export function useGraphCalculations(
              processLink(cleanName(p.From), cleanName(p.To), services.join(', '));
         }
       });
-
       const stdLinks = Object.values(linkMap).map((l: any) => ({
           ...l,
           sourceNode: nodeSet.get(l.source)!,
@@ -198,70 +227,93 @@ export function useGraphCalculations(
           serviceList: Array.from(l.services || []),
           color: undefined
       }));
-
       return { visibleNodes: Array.from(nodeSet.values()), visibleLinks: stdLinks };
 
-  }, [policies, viewMode, selectedNodeId, universe, isAuditMode, auditFilter]);
+  }, [policies, viewMode, selectedNodeId, universe, isAuditMode, auditFilter, nodeOverrides]);
 
-  // 7. CÁLCULO DE POSICIONES FINALES (LAYOUT & PHYSICS)
+  // 7. CÁLCULO DE POSICIONES
   const layoutNodes = useMemo(() => {
       const nodesToLayout = visibleNodes.map(n => ({...n}));
       const centerX = 400, centerY = 350;
       
-      // 7.1 Algoritmo de Fuerzas (Solo para IP mode o muchos nodos)
       if (nodesToLayout.length > 0) {
-          nodesToLayout.forEach((n, i) => {
-              if (overridePositions[n.id]) {
-                  n.x = overridePositions[n.id].x;
-                  n.y = overridePositions[n.id].y;
-              } else {
-                  const angle = (i / nodesToLayout.length) * 2 * Math.PI;
-                  n.x = centerX + Math.cos(angle) * 200;
-                  n.y = centerY + Math.sin(angle) * 200;
-              }
-          });
+          if (viewMode === 'hierarchy') {
+               const levels: Record<number, typeof nodesToLayout> = {};
+               
+               nodesToLayout.forEach(node => {
+                 const level = getHierarchyLevel(node.id) || 0; // Fallback to 0
+                 if (!levels[level]) levels[level] = [];
+                 levels[level].push(node);
+               });
+  
+               const ROW_HEIGHT = 220;  
+               const NODE_SPACING_X = 200; 
+               const CANVAS_CENTER_X = 600; 
+  
+               Object.keys(levels).forEach(levelKey => {
+                 const level = parseInt(levelKey);
+                 const nodesInLevel = levels[level].sort((a,b) => a.id.localeCompare(b.id));
+                 const rowWidth = nodesInLevel.length * NODE_SPACING_X;
+                 const startX = CANVAS_CENTER_X - (rowWidth / 2);
 
-          for (let i = 0; i < ITERATIONS; i++) {
-              const forces: Record<string, {fx:number, fy:number}> = {};
-              nodesToLayout.forEach(n => forces[n.id] = {fx:0, fy:0});
-
-              // Repulsión
-              for (let a=0; a<nodesToLayout.length; a++) {
-                  for (let b=a+1; b<nodesToLayout.length; b++) {
-                      const n1 = nodesToLayout[a], n2 = nodesToLayout[b];
-                      const dx = n1.x - n2.x, dy = n1.y - n2.y;
-                      const distSq = dx*dx + dy*dy || 1;
-                      const force = REPULSION / distSq;
-                      forces[n1.id].fx += (dx/Math.sqrt(distSq))*force; 
-                      forces[n1.id].fy += (dy/Math.sqrt(distSq))*force;
-                      forces[n2.id].fx -= (dx/Math.sqrt(distSq))*force; 
-                      forces[n2.id].fy -= (dy/Math.sqrt(distSq))*force;
-                  }
-              }
-              // Atracción
-              visibleLinks.forEach(link => {
-                  const s = nodesToLayout.find(n => n.id === link.source);
-                  const t = nodesToLayout.find(n => n.id === link.target);
-                  if (s && t) {
-                      const dx = s.x - t.x, dy = s.y - t.y;
-                      const dist = Math.sqrt(dx*dx + dy*dy) || 1;
-                      const force = (dist - SPRING_LENGTH) * 0.05;
-                      const fx = (dx/dist)*force, fy = (dy/dist)*force;
-                      forces[s.id].fx -= fx; forces[s.id].fy -= fy;
-                      forces[t.id].fx += fx; forces[t.id].fy += fy;
+                 nodesInLevel.forEach((node, index) => {
+                   node.x = startX + (index * NODE_SPACING_X); 
+                   node.y = 100 + (level * ROW_HEIGHT); 
+                   if (overridePositions[node.id]) {
+                      node.x = overridePositions[node.id].x;
+                      node.y = overridePositions[node.id].y;
+                   }
+                 });
+               });
+          } else {
+              nodesToLayout.forEach((n, i) => {
+                  if (overridePositions[n.id]) {
+                      n.x = overridePositions[n.id].x;
+                      n.y = overridePositions[n.id].y;
+                  } else {
+                      const angle = (i / nodesToLayout.length) * 2 * Math.PI;
+                      n.x = centerX + Math.cos(angle) * 200;
+                      n.y = centerY + Math.sin(angle) * 200;
                   }
               });
-              // Aplicar
-              nodesToLayout.forEach(n => {
-                  if (!overridePositions[n.id]) {
-                      n.x += forces[n.id].fx;
-                      n.y += forces[n.id].fy;
+              for (let i = 0; i < ITERATIONS; i++) {
+                  const forces: Record<string, {fx:number, fy:number}> = {};
+                  nodesToLayout.forEach(n => forces[n.id] = {fx:0, fy:0});
+                  for (let a=0; a<nodesToLayout.length; a++) {
+                      for (let b=a+1; b<nodesToLayout.length; b++) {
+                          const n1 = nodesToLayout[a], n2 = nodesToLayout[b];
+                          const dx = n1.x - n2.x, dy = n1.y - n2.y;
+                          const distSq = dx*dx + dy*dy || 0.1; // Avoid 0
+                          const force = REPULSION / distSq;
+                          forces[n1.id].fx += (dx/Math.sqrt(distSq))*force; 
+                          forces[n1.id].fy += (dy/Math.sqrt(distSq))*force;
+                          forces[n2.id].fx -= (dx/Math.sqrt(distSq))*force; 
+                          forces[n2.id].fy -= (dy/Math.sqrt(distSq))*force;
+                      }
                   }
-              });
+                  visibleLinks.forEach(link => {
+                      const s = nodesToLayout.find(n => n.id === link.source);
+                      const t = nodesToLayout.find(n => n.id === link.target);
+                      if (s && t) {
+                          const dx = s.x - t.x, dy = s.y - t.y;
+                          const dist = Math.sqrt(dx*dx + dy*dy) || 0.1;
+                          const force = (dist - SPRING_LENGTH) * 0.05;
+                          const fx = (dx/dist)*force, fy = (dy/dist)*force;
+                          forces[s.id].fx -= fx; forces[s.id].fy -= fy;
+                          forces[t.id].fx += fx; forces[t.id].fy += fy;
+                      }
+                  });
+                  nodesToLayout.forEach(n => {
+                      if (!overridePositions[n.id]) {
+                          n.x += forces[n.id].fx;
+                          n.y += forces[n.id].fy;
+                      }
+                  });
+              }
           }
       }
-      
-      // 7.2 Aplicar Colores Finales (Audit / Path / Default)
+
+      // --- CRUCIAL: Sanitizar coordenadas para evitar NaN (White Screen Fix) ---
       return nodesToLayout.map(n => {
           let color = getColor(n.id);
           if (isAuditMode) {
@@ -271,18 +323,30 @@ export function useGraphCalculations(
               else color = getRiskColor('LOW');
           }
           if (highlightedPath?.includes(n.id)) color = '#06b6d4';
+          
+          // Verificar seguridad de coordenadas
+          if (!Number.isFinite(n.x)) n.x = 400;
+          if (!Number.isFinite(n.y)) n.y = 350;
+
           return { ...n, color };
       });
 
-  }, [visibleNodes, visibleLinks, overridePositions, highlightedPath, isAuditMode]);
+  }, [visibleNodes, visibleLinks, overridePositions, highlightedPath, isAuditMode, viewMode]);
 
-  // 8. PREPARAR OUTPUT
+  // 8. PREPARAR OUTPUT FINAL
   const finalLinks = useMemo(() => {
-      return visibleLinks.map(l => ({
-          ...l,
-          sourceNode: layoutNodes.find(n => n.id === l.source)!,
-          targetNode: layoutNodes.find(n => n.id === l.target)!
-      })).filter(l => l.sourceNode && l.targetNode);
+      return visibleLinks.map(l => {
+          const sNode = layoutNodes.find(n => n.id === l.source);
+          const tNode = layoutNodes.find(n => n.id === l.target);
+          
+          if (!sNode || !tNode) return null; // Filtro de seguridad crítico
+
+          return {
+              ...l,
+              sourceNode: sNode,
+              targetNode: tNode
+          };
+      }).filter((l): l is LinkData => l !== null);
   }, [visibleLinks, layoutNodes]);
 
   const sidebarNodes = useMemo(() => {

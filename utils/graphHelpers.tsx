@@ -14,35 +14,26 @@ export const extractSubnet = (text: string): string | null => {
   return match ? match[1] : null;
 };
 
-// 2. MOTOR DE INTELIGENCIA DE SEGURIDAD (NUEVO)
-
-// Helper para detectar el contexto del nodo basado en su nombre
+// 2. MOTOR DE INTELIGENCIA DE SEGURIDAD
 type SecurityContext = 'WAN' | 'ADMIN' | 'APP' | 'DB' | 'USER' | 'UNKNOWN';
 
 const getContext = (name: string): SecurityContext => {
     const n = name.toLowerCase();
-    
     // Contexto A: Exposición Pública
     if (n.includes('internet') || n.includes('wan') || n === 'any' || n === '0.0.0.0/0') return 'WAN';
-    
     // Contexto C: Restringido / Infraestructura
     if (n.includes('admin') || n.includes('mgmt') || n.includes('jump') || n.includes('bastion')) return 'ADMIN';
     if (n.includes('app') || n.includes('web') || n.includes('front')) return 'APP';
     if (n.includes('db') || n.includes('sql') || n.includes('data')) return 'DB';
-    
-    // Contexto B: Usuarios / General (Asumimos defecto si no es infra explícita)
+    // Contexto B: Usuarios / General
     if (n.includes('lan') || n.includes('user') || n.includes('wifi') || n.includes('guest') || n.includes('office')) return 'USER';
-    
-    return 'UNKNOWN'; // Trataremos UNKNOWN como USER para ser conservadores
+    return 'UNKNOWN';
 };
 
 export const analyzeRisk = (p: Policy): 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' => {
     if (p.Action === 'DROP' || p.Action === 'DENY') return 'LOW';
-
     const svc = (p.Service || '').toLowerCase();
     
-    // Normalizamos el origen/destino para entender "Quién habla con Quién"
-    // Si hay IP específica, la usamos. Si no, usamos la Zona.
     const srcRaw = (p.Source && !p.Source.toLowerCase().includes('any')) ? p.Source : p.From;
     const dstRaw = (p.Destination && !p.Destination.toLowerCase().includes('any')) ? p.Destination : p.To;
 
@@ -54,45 +45,44 @@ export const analyzeRisk = (p: Policy): 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' =
 
     // --- FAMILIA 1: TEXTO PLANO (Telnet, FTP, HTTP) ---
     if (svc.includes('telnet') || svc.includes('ftp') || (svc.includes('http') && !svc.includes('https'))) {
-        if (srcContext === 'WAN') return 'CRITICAL'; // Exposición Pública
-        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH'; // Riesgo Sniffing Interno
-        if (srcContext === 'ADMIN' || srcContext === 'APP') return 'MEDIUM'; // Deuda técnica controlada
+        if (srcContext === 'WAN') return 'CRITICAL';
+        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH';
+        if (srcContext === 'ADMIN' || srcContext === 'APP') return 'MEDIUM';
         return 'MEDIUM';
     }
 
     // --- FAMILIA 2: GESTIÓN REMOTA (RDP, VNC) ---
     if (svc.includes('rdp') || svc.includes('vnc')) {
-        if (srcContext === 'WAN') return 'CRITICAL'; // Ransomware Vector #1
-        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH'; // Superficie de ataque interna
-        if (srcContext === 'ADMIN') return 'MEDIUM'; // Aceptable para admins
+        if (srcContext === 'WAN') return 'CRITICAL';
+        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH';
+        if (srcContext === 'ADMIN') return 'MEDIUM';
         return 'HIGH';
     }
 
     // --- FAMILIA 3: INFRAESTRUCTURA WINDOWS (SMB/NetBIOS - 445) ---
     if (svc.includes('smb') || svc.includes('445') || svc.includes('netbios') || svc.includes('rpc')) {
-        if (srcContext === 'WAN') return 'CRITICAL'; // Wormable
-        if (dstContext === 'USER') return 'HIGH'; // Workstation to Workstation (Propagación lateral)
-        if (dstContext === 'ADMIN' || dstContext === 'DB') return 'LOW'; // Client to Server (Legítimo)
-        return 'HIGH'; // Por defecto sospechoso si no va a un servidor claro
+        if (srcContext === 'WAN') return 'CRITICAL';
+        if (dstContext === 'USER') return 'HIGH';
+        if (dstContext === 'ADMIN' || dstContext === 'DB') return 'LOW';
+        return 'HIGH';
     }
 
     // --- FAMILIA 4: BASES DE DATOS (SQL) ---
     if (svc.includes('sql') || svc.includes('1433') || svc.includes('3306') || svc.includes('5432') || svc.includes('mongo')) {
-        if (srcContext === 'WAN') return 'CRITICAL'; // Fuga de datos directa
-        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH'; // Usuario directo a DB (Mala arquitectura)
-        if (srcContext === 'APP' || srcContext === 'ADMIN') return 'LOW'; // App a DB (Tiered - Correcto)
+        if (srcContext === 'WAN') return 'CRITICAL';
+        if (srcContext === 'USER' || srcContext === 'UNKNOWN') return 'HIGH';
+        if (srcContext === 'APP' || srcContext === 'ADMIN') return 'LOW';
         return 'HIGH';
     }
 
     // --- FAMILIA 5: SSH ---
     if (svc.includes('ssh') || svc.includes('22')) {
-        if (srcContext === 'WAN') return 'HIGH'; // Fuerza bruta constante (mejor VPN)
-        if (srcContext === 'ADMIN') return 'LOW'; // Gestión legítima
-        return 'MEDIUM'; // Usuarios a servidores (mejorable)
+        if (srcContext === 'WAN') return 'HIGH';
+        if (srcContext === 'ADMIN') return 'LOW';
+        return 'MEDIUM';
     }
 
     // --- REGLA FINAL: EXPOSICIÓN GENÉRICA A WAN ---
-    // Si no hemos cazado el protocolo específico, pero abres algo a Internet, es sospechoso.
     if (srcContext === 'WAN' && dstContext !== 'WAN') {
         return 'HIGH';
     }
@@ -102,10 +92,10 @@ export const analyzeRisk = (p: Policy): 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' =
 
 export const getRiskColor = (level: string): string => {
     switch (level) {
-        case 'CRITICAL': return '#ef4444'; // Red 500
-        case 'HIGH': return '#f97316';     // Orange 500
-        case 'MEDIUM': return '#eab308';   // Yellow 500
-        case 'LOW': return '#10b981';      // Emerald 500
+        case 'CRITICAL': return '#ef4444';
+        case 'HIGH': return '#f97316';
+        case 'MEDIUM': return '#eab308';
+        case 'LOW': return '#10b981';
         default: return '#64748b';
     }
 };
@@ -115,10 +105,9 @@ export const getColor = (name: string): string => {
   const n = name.toLowerCase();
   // Protocolos
   if (n.includes("http") || n.includes("ssl") || n.includes("web")) return "#fbbf24"; 
-  if (n.includes("ssh") || n.includes("rdp") || n.includes("ftp")) return "#f43f5e"; 
+  if (n.includes("ssh") || n.includes("rdp") || n.includes("ftp")) return "#f43f5e";
   if (n.includes("dns") || n.includes("ping") || n.includes("icmp")) return "#38bdf8"; 
-  if (n.match(/^\d+$/)) return "#a3a3a3"; 
-
+  if (n.match(/^\d+$/)) return "#a3a3a3";
   // Zonas
   if (n.includes("internet") || n.includes("wan")) return "#3b82f6"; // Blue
   if (n.includes("vpn") || n.includes("ssl")) return "#a855f7";      // Purple
@@ -138,7 +127,6 @@ export const getCategoryIcon = (name: string) => {
     if (n.includes("http") || n.includes("web")) return <Globe className="w-5 h-5" />;
     if (n.includes("ssh") || n.includes("rdp")) return <FileText className="w-5 h-5" />;
     if (n.includes("dns")) return <Activity className="w-5 h-5" />;
-    
     return <Shield className="w-5 h-5" />;
 };
 
@@ -151,17 +139,13 @@ export const findShortestPath = (links: LinkData[], startId: string, endId: stri
             adjacency[l.source].push(l.target);
         }
     });
-
     const queue: string[][] = [[startId]];
     const visited = new Set<string>();
     visited.add(startId);
-
     while (queue.length > 0) {
         const path = queue.shift()!;
         const node = path[path.length - 1];
-
         if (node === endId) return path;
-
         const neighbors = adjacency[node] || [];
         for (const neighbor of neighbors) {
             if (!visited.has(neighbor)) {
@@ -181,8 +165,8 @@ export const getSuggestedPolicy = (sourceId: string, targetId: string): Policy =
     let suggestedService = "ICMP"; 
     let suggestedAction = "ACCEPT";
     let suggestedName = `Auto: ${sourceId} to ${targetId}`;
-
     let fromZone = ""; let toZone = ""; let sourceIp = "any"; let destIp = "any";
+    
     const isIp = (txt: string) => /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/.test(txt);
 
     if (isIp(sourceId)) { sourceIp = sourceId; fromZone = ""; } else { fromZone = sourceId; }
@@ -218,7 +202,6 @@ export const calculateStats = (policies: Policy[]) => {
         topDestinations: {} as Record<string, number>,
         topProtocols: {} as Record<string, number>
     };
-
     policies.forEach(p => {
         const risk = analyzeRisk(p);
         // @ts-ignore
@@ -236,6 +219,28 @@ export const calculateStats = (policies: Policy[]) => {
             stats.topProtocols[cleanSvc] = (stats.topProtocols[cleanSvc] || 0) + 1;
         });
     });
-
     return stats;
+};
+
+// 7. LAYOUT & JERARQUÍA
+export const getHierarchyLevel = (nodeId: string): number => {
+    const n = nodeId.toLowerCase();
+  
+    // NIVEL 0: El mundo exterior (Arriba del todo)
+    if (n.includes('internet') || n.includes('wan') || n.includes('external') || n.includes('world')) return 0;
+  
+    // NIVEL 1: Perímetro y Accesos (VPNs, Routers, Firewalls, WDS)
+    if (n.includes('vpn') || n.includes('gateway') || n.includes('fw') || n.includes('router') || n.includes('wds') || n.includes('tunnel')) return 1;
+  
+    // NIVEL 2: Servidores Públicos y DMZ
+    if (n.includes('dmz') || n.includes('web') || n.includes('proxy') || n.includes('nginx') || n.includes('sharepoint') || n.includes('server')) return 2;
+  
+    // NIVEL 3: Infraestructura Interna Crítica (Sistemas, Wazuh, AD)
+    if (n.includes('sistemas') || n.includes('core') || n.includes('ad') || n.includes('domain') || n.includes('wazuh') || n.includes('sql') || n.includes('db')) return 3;
+  
+    // NIVEL 4: Redes de Usuarios y LAN (Abajo del todo)
+    if (n.includes('lan') || n.includes('wifi') || n.includes('user') || n.includes('guest') || n.includes('invitados') || n.includes('vlan')) return 4;
+  
+    // NIVEL 5: Todo lo demás (Otros dispositivos)
+    return 5;
 };

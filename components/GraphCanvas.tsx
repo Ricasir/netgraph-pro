@@ -1,5 +1,5 @@
 // 1. IMPORTS
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import { NodeData, LinkData } from '../types';
 import { Plus, Minus, Maximize } from 'lucide-react'; // Iconos para controles
 
@@ -30,15 +30,15 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 }) => {
   // 4. ESTADOS
   const svgRef = useRef<SVGSVGElement>(null);
-  
   // Estado de la Vista (Pan & Zoom)
   const [viewTransform, setViewTransform] = useState({ x: 0, y: 0, k: 1 });
   const [isPanning, setIsPanning] = useState(false);
   const panStart = useRef({ x: 0, y: 0 });
-
+  
   // Estado de Arrastre de Nodos
   const [isDraggingNode, setIsDraggingNode] = useState(false);
   const dragNodeId = useRef<string | null>(null);
+  const dragStartPos = useRef({ x: 0, y: 0 }); // NUEVO: Para distinguir click de drag
 
   // 5. HANDLERS DE NAVEGACIÓN (PAN & ZOOM)
 
@@ -48,18 +48,19 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     if (!svgRef.current) return;
 
     const scaleAmount = -e.deltaY * 0.001;
-    const newScale = Math.min(Math.max(0.1, viewTransform.k * (1 + scaleAmount)), 4); // Limites 0.1x a 4x
+    // Evitar valores no numéricos o infinitos
+    const currentK = viewTransform.k || 1; 
+    const newScale = Math.min(Math.max(0.1, currentK * (1 + scaleAmount)), 4);
+    // Limites 0.1x a 4x
 
     // Calcular posición del ratón relativa al SVG para hacer zoom hacia el cursor
     const rect = svgRef.current.getBoundingClientRect();
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
-
     // Matemáticas de zoom centrado
-    const scaleRatio = newScale / viewTransform.k;
+    const scaleRatio = newScale / currentK;
     const newX = mouseX - (mouseX - viewTransform.x) * scaleRatio;
     const newY = mouseY - (mouseY - viewTransform.y) * scaleRatio;
-
     setViewTransform({ x: newX, y: newY, k: newScale });
   };
 
@@ -67,13 +68,16 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const handleMouseDown = (e: React.MouseEvent, node?: NodeData) => {
     // Si clicamos un botón del ratón que no sea el izquierdo o central
     if (e.button !== 0 && e.button !== 1) return;
-
     if (node) {
-        // --- DRAG NODE ---
-        e.stopPropagation(); // Evitar que empiece el Pan
+        // --- DRAG NODE START ---
+        e.stopPropagation();
         dragNodeId.current = node.id;
         setIsDraggingNode(true);
-        onSelectNode(node.id);
+        // Guardamos posición inicial para calcular luego si fue click o drag
+        dragStartPos.current = { x: e.clientX, y: e.clientY };
+        
+        // ¡IMPORTANTE! YA NO SELECCIONAMOS AQUÍ
+        // onSelectNode(node.id);  <-- Eliminado para permitir arrastre sin selección
     } else {
         // --- PAN CANVAS ---
         setIsPanning(true);
@@ -84,13 +88,15 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   // Movimiento Genérico
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!svgRef.current) return;
+    // Protección contra división por cero o NaN
+    const k = viewTransform.k || 1;
 
-    // A. Mover Nodo
+    // A. Mover Nodo (Arrastre visual)
     if (isDraggingNode && dragNodeId.current) {
         const rect = svgRef.current.getBoundingClientRect();
-        // Convertir coordenadas de pantalla a coordenadas de mundo (teniendo en cuenta zoom/pan)
-        const x = (e.clientX - rect.left - viewTransform.x) / viewTransform.k;
-        const y = (e.clientY - rect.top - viewTransform.y) / viewTransform.k;
+        // Convertir coordenadas de pantalla a coordenadas de mundo
+        const x = (e.clientX - rect.left - viewTransform.x) / k;
+        const y = (e.clientY - rect.top - viewTransform.y) / k;
         onNodeDrag(dragNodeId.current, x, y);
     } 
     // B. Mover Canvas (Pan)
@@ -102,20 +108,34 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     }
   };
 
-  // Fin de interacción
-  const handleMouseUp = () => {
+  // Fin de interacción (Decisión: ¿Fue Click o Drag?)
+  const handleMouseUp = (e: React.MouseEvent) => {
+    // Si estábamos arrastrando un nodo...
+    if (isDraggingNode && dragNodeId.current) {
+        const moveX = Math.abs(e.clientX - dragStartPos.current.x);
+        const moveY = Math.abs(e.clientY - dragStartPos.current.y);
+
+        // Si el movimiento fue muy pequeño (menos de 5px), lo consideramos un CLICK
+        if (moveX < 5 && moveY < 5) {
+            onSelectNode(dragNodeId.current);
+        }
+        // Si fue mayor, asumimos que fue un arrastre y NO seleccionamos
+    }
+
     setIsDraggingNode(false);
     dragNodeId.current = null;
     setIsPanning(false);
   };
 
   // Controles Manuales de Zoom
-  const zoomIn = () => setViewTransform(prev => ({ ...prev, k: Math.min(prev.k * 1.2, 4) }));
-  const zoomOut = () => setViewTransform(prev => ({ ...prev, k: Math.max(prev.k / 1.2, 0.1) }));
+  const zoomIn = () => setViewTransform(prev => ({ ...prev, k: Math.min((prev.k || 1) * 1.2, 4) }));
+  const zoomOut = () => setViewTransform(prev => ({ ...prev, k: Math.max((prev.k || 1) / 1.2, 0.1) }));
   const resetZoom = () => setViewTransform({ x: 0, y: 0, k: 1 });
 
   // 6. RENDERIZADO
   const isSpotlightMode = highlightLinkKey !== null;
+  // Factor de escala seguro para cálculos de visualización
+  const safeK = viewTransform.k || 1;
 
   return (
     <div className="flex-1 relative bg-slate-900 overflow-hidden h-full select-none">
@@ -125,6 +145,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           <button onClick={zoomIn} className="p-2 bg-slate-800 text-slate-200 rounded-lg border border-slate-600 hover:bg-slate-700 shadow-lg" title="Zoom In">
               <Plus className="w-5 h-5" />
           </button>
+          
           <button onClick={resetZoom} className="p-2 bg-slate-800 text-slate-200 rounded-lg border border-slate-600 hover:bg-slate-700 shadow-lg" title="Reset View">
               <Maximize className="w-5 h-5" />
           </button>
@@ -156,16 +177,27 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           <marker id="arrowhead-dim" markerWidth="10" markerHeight="7" refX="28" refY="3.5" orient="auto">
             <polygon points="0 0, 10 3.5, 0 7" fill="#334155" /> 
           </marker>
+          {/* Filtro para el fondo del texto (Legibilidad) */}
+          <filter id="text-bg" x="-0.1" y="-0.1" width="1.2" height="1.2">
+            <feFlood floodColor="#0f172a" floodOpacity="0.85" />
+            <feComposite in="SourceGraphic" operator="over" />
+          </filter>
         </defs>
 
         {/* GRUPO MAESTRO CON TRANSFORMACIÓN (PAN & ZOOM) */}
-        <g transform={`translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.k})`}>
+        <g transform={`translate(${viewTransform.x},${viewTransform.y}) scale(${safeK})`}>
             
             {/* LINKS */}
             {links.map((link, i) => {
+              // --- PROTECCIÓN CONTRA PANTALLA BLANCA ---
+              if (!link || !link.sourceNode || !link.targetNode) return null;
+              if (isNaN(link.sourceNode.x) || isNaN(link.sourceNode.y) || isNaN(link.targetNode.x) || isNaN(link.targetNode.y)) return null;
+              // -----------------------------------------
+
               const linkKey = `${link.source}->${link.target}`;
               const isNew = highlightLinkKey === linkKey;
-              const isConnected = hoveredNode === link.source || hoveredNode === link.target || selectedNode === link.source || selectedNode === link.target;
+              const isConnected = hoveredNode === link.source || hoveredNode === link.target ||
+                                selectedNode === link.source || selectedNode === link.target;
               const anythingSelected = selectedNode !== null || hoveredNode !== null;
 
               let strokeColor = "#475569";
@@ -175,26 +207,29 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
               if (isSpotlightMode) {
                   if (isNew) {
-                      strokeColor = "#d946ef"; strokeWidth = 4; opacity = 1; marker = "url(#arrowhead-new)";
+                      strokeColor = "#d946ef";
+                      strokeWidth = 4; opacity = 1; marker = "url(#arrowhead-new)";
                   } else {
-                      strokeColor = "#1e293b"; opacity = 0.05; marker = "url(#arrowhead-dim)";
+                      strokeColor = "#1e293b";
+                      opacity = 0.05; marker = "url(#arrowhead-dim)";
                   }
               } else {
                   if (link.color) { 
                       strokeColor = link.color;
                       if (link.color === '#06b6d4') strokeWidth = 3; 
                   } else if (isConnected) {
-                      strokeColor = "#10b981"; strokeWidth = 3; marker = "url(#arrowhead-active)";
+                      strokeColor = "#10b981";
+                      strokeWidth = 3; marker = "url(#arrowhead-active)";
                   }
                   if (anythingSelected && !isConnected) opacity = 0.1;
               }
 
               // Escalamos strokeWidth inversamente al zoom para que no se vuelvan gigantes
-              const adaptiveWidth = strokeWidth / Math.sqrt(viewTransform.k); 
-
+              const adaptiveWidth = strokeWidth / Math.sqrt(safeK);
+              
               return (
                 <g key={i} onClick={(e) => { e.stopPropagation(); onSelectLink(link); }} className="cursor-pointer group" style={{ opacity, transition: 'opacity 0.3s' }}>
-                  <line x1={link.sourceNode.x} y1={link.sourceNode.y} x2={link.targetNode.x} y2={link.targetNode.y} stroke="transparent" strokeWidth={20 / viewTransform.k} />
+                  <line x1={link.sourceNode.x} y1={link.sourceNode.y} x2={link.targetNode.x} y2={link.targetNode.y} stroke="transparent" strokeWidth={20 / safeK} />
                   <line x1={link.sourceNode.x} y1={link.sourceNode.y} x2={link.targetNode.x} y2={link.targetNode.y} stroke={strokeColor} strokeWidth={adaptiveWidth} markerEnd={marker} className={`transition-all duration-300 ${isNew ? 'animate-pulse' : ''}`} />
                   
                   {isNew && (
@@ -206,8 +241,9 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
                   {(opacity > 0.1) && (
                       <g>
-                        <circle cx={(link.sourceNode.x + link.targetNode.x)/2} cy={(link.sourceNode.y + link.targetNode.y)/2} r={10 / Math.sqrt(viewTransform.k)} fill="#1e293b" stroke={isNew ? "#d946ef" : (strokeColor === "#475569" ? "#10b981" : strokeColor)} strokeWidth={2 / Math.sqrt(viewTransform.k)} />
-                        <text x={(link.sourceNode.x + link.targetNode.x)/2} y={(link.sourceNode.y + link.targetNode.y)/2} dy={4 / Math.sqrt(viewTransform.k)} textAnchor="middle" fill="white" fontSize={10 / Math.sqrt(viewTransform.k)} fontWeight="bold">{link.policies.length}</text>
+                        <circle cx={(link.sourceNode.x + link.targetNode.x)/2} cy={(link.sourceNode.y + link.targetNode.y)/2} r={10 / Math.sqrt(safeK)} fill="#1e293b" stroke={isNew ?
+                        "#d946ef" : (strokeColor === "#475569" ? "#10b981" : strokeColor)} strokeWidth={2 / Math.sqrt(safeK)} />
+                        <text x={(link.sourceNode.x + link.targetNode.x)/2} y={(link.sourceNode.y + link.targetNode.y)/2} dy={4 / Math.sqrt(safeK)} textAnchor="middle" fill="white" fontSize={10 / Math.sqrt(safeK)} fontWeight="bold">{link.policies.length}</text>
                       </g>
                   )}
                 </g>
@@ -216,6 +252,11 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
             {/* NODES */}
             {nodes.map(node => {
+              // --- PROTECCIÓN CONTRA PANTALLA BLANCA ---
+              if (!node) return null;
+              if (isNaN(node.x) || isNaN(node.y)) return null;
+              // -----------------------------------------
+
               const isActive = hoveredNode === node.id || selectedNode === node.id;
               const isRelated = links.some(l => (l.source === node.id || l.target === node.id) && (l.source === (hoveredNode || selectedNode) || l.target === (hoveredNode || selectedNode)));
               const anythingSelected = selectedNode !== null || hoveredNode !== null;
@@ -231,11 +272,21 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               else if (anythingSelected && !isActive && !isRelated) opacity = 0.1;
 
               // Escalado adaptativo de tamaño
-              const radius = (isActive || isHighlightedPart ? 24 : 16) / Math.sqrt(viewTransform.k);
-              const stroke = 4 / Math.sqrt(viewTransform.k);
-              const fontSize = (isActive || isHighlightedPart ? 16 : 11) / Math.sqrt(viewTransform.k);
-              const textYName = (isActive || isHighlightedPart ? -36 : -24) / Math.sqrt(viewTransform.k);
-              const textYSub = (isActive || isHighlightedPart ? 40 : 30) / Math.sqrt(viewTransform.k);
+              const radius = (isActive || isHighlightedPart ? 24 : 16) / Math.sqrt(safeK);
+              const stroke = 4 / Math.sqrt(safeK);
+              
+              // Ajuste de Texto para Legibilidad (Nuevo)
+              const fontSize = (isActive || isHighlightedPart ? 16 : 12) / Math.sqrt(safeK);
+              
+              // Truncar nombre si no está activo y es muy largo
+              const displayName = (node.id || "Unknown").length > 20 && !isActive 
+                    ? (node.id || "Unknown").substring(0, 18) + '...' 
+                    : (node.id || "Unknown");
+
+              // Cálculo aproximado del ancho del fondo del texto
+              const textWidth = displayName.length * (fontSize * 0.6) + (16 / Math.sqrt(safeK));
+              const textHeight = fontSize * 1.5;
+              const textYOffset = radius + (10 / Math.sqrt(safeK));
 
               return (
                 <g
@@ -254,21 +305,40 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                     strokeWidth={stroke}
                     className="transition-all duration-300 shadow-xl"
                   />
-                  {/* Texto ajustado para no ser ilegible al alejar zoom */}
-                  <text
-                    y={textYName}
-                    textAnchor="middle"
-                    fill="#e2e8f0"
-                    fontSize={fontSize}
-                    fontWeight={isActive || isHighlightedPart ? "bold" : "500"}
-                    className="pointer-events-none drop-shadow-lg select-none"
-                    style={{ opacity: viewTransform.k < 0.5 && !isActive ? 0 : 1 }} // Ocultar texto si zoom muy lejano
+                  
+                  {/* Etiqueta de Nombre MEJORADA (Con fondo) */}
+                  <g 
+                    transform={`translate(0, ${textYOffset})`} 
+                    style={{ opacity: viewTransform.k < 0.5 && !isActive ? 0 : 1 }}
                   >
-                    {node.id}
-                  </text>
+                      {/* Fondo oscuro detrás del texto */}
+                      <rect 
+                        x={-textWidth / 2} 
+                        y={0} 
+                        width={textWidth} 
+                        height={textHeight} 
+                        rx={4 / Math.sqrt(safeK)} 
+                        fill="rgba(15, 23, 42, 0.85)" 
+                        stroke="#334155"
+                        strokeWidth={1 / Math.sqrt(safeK)}
+                      />
+                      <text
+                        x={0}
+                        y={textHeight / 1.5}
+                        textAnchor="middle"
+                        fill="#e2e8f0"
+                        fontSize={fontSize}
+                        fontWeight={isActive || isHighlightedPart ? "bold" : "500"}
+                        className="pointer-events-none select-none"
+                      >
+                        {displayName}
+                      </text>
+                  </g>
+
+                  {/* Subnet debajo */}
                   {node.subnet && (
                       <text 
-                        y={textYSub} 
+                        y={textYOffset + textHeight + (12 / Math.sqrt(safeK))}
                         textAnchor="middle" 
                         fill="#94a3b8" 
                         fontSize={fontSize * 0.8} 

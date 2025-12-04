@@ -5,7 +5,6 @@ import { INITIAL_POLICIES } from './data/initialPolicies';
 import { useGraphCalculations, AuditFilterType, ViewModeType } from './hooks/useGraphCalculations';
 import { findShortestPath, getSuggestedPolicy, cleanName } from './utils/graphHelpers';
 import { parseNmapXML, parseCSV } from './utils/importParsers';
-
 // Components
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -21,7 +20,7 @@ export default function App() {
   const [fileHandle, setFileHandle] = useState<FileSystemFileHandle | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [currentFileName, setCurrentFileName] = useState<string | null>(null);
-  
+
   // --- State: UI Control ---
   const [filter, setFilter] = useState('');
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
@@ -47,6 +46,9 @@ export default function App() {
   // --- State: Drag & Drop ---
   const [nodePositions, setNodePositions] = useState<Record<string, {x: number, y: number}>>({});
 
+  // --- NUEVO: State: Manual Data Overrides (IPs manuales) ---
+  const [nodeOverrides, setNodeOverrides] = useState<Record<string, { subnet: string | null }>>({});
+
   // --- State: Modals ---
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDashboardOpen, setIsDashboardOpen] = useState(false);
@@ -67,7 +69,8 @@ export default function App() {
     isAuditMode,
     auditFilter,
     calculatedPath,
-    selectedNode 
+    selectedNode,
+    nodeOverrides // <--- Pasamos los datos manuales al hook
   );
 
   // --- Handlers: View Switching & Modes ---
@@ -119,8 +122,7 @@ export default function App() {
   // --- Helpers: Persistencia ---
   const persistChanges = async (newPolicies: Policy[]) => {
     setPolicies(newPolicies);
-    PolicyService.savePolicies(newPolicies); 
-
+    PolicyService.savePolicies(newPolicies);
     if (fileHandle) {
         setIsSaving(true);
         try {
@@ -152,7 +154,8 @@ export default function App() {
         setPolicies(json);
         setFileHandle(handle);
         setCurrentFileName(file.name);
-        setNodePositions({}); 
+        setNodePositions({});
+        setNodeOverrides({}); // Resetear overrides al abrir nuevo archivo
         PolicyService.savePolicies(json);
     } catch (err: any) {
         if (err.name !== 'AbortError') {
@@ -169,6 +172,7 @@ export default function App() {
         setPolicies(INITIAL_POLICIES); 
         PolicyService.savePolicies(INITIAL_POLICIES);
         setNodePositions({});
+        setNodeOverrides({});
         setSelectedNode(null);
         setSelectedLinkDetails(null);
         resetSpecialModes();
@@ -178,7 +182,6 @@ export default function App() {
   const handleImportScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
-
       const reader = new FileReader();
       reader.onload = async (event) => {
           const content = event.target?.result as string;
@@ -207,7 +210,7 @@ export default function App() {
               setViewMode('ip');
               
               if (file.name.endsWith('.xml')) {
-                  setSelectedNode("Nmap_Scanner"); 
+                  setSelectedNode("Nmap_Scanner");
               } else {
                   setSelectedNode(newRules[0].Source);
               }
@@ -225,6 +228,14 @@ export default function App() {
   const handleExport = () => { PolicyService.exportPoliciesToFile(policies); };
   const handleNodeDrag = (id: string, x: number, y: number) => { setNodePositions(prev => ({ ...prev, [id]: { x, y } })); };
 
+  // --- NUEVO: Handler para actualizar datos manuales del nodo ---
+  const handleUpdateNodeData = (id: string, data: { subnet: string | null }) => {
+      setNodeOverrides(prev => ({
+          ...prev,
+          [id]: { ...prev[id], ...data }
+      }));
+  };
+
   const handleSaveRule = (rule: Policy) => {
     let newPolicies;
     if (editingPolicy && rule._id) {
@@ -237,18 +248,15 @@ export default function App() {
     } else {
       // Create
       newPolicies = [...policies, { ...rule, _id: Date.now() }];
-      
       setFilter('');
       setAuditFilter('ALL');
 
       const actualSource = (rule.Source && !rule.Source.toLowerCase().includes('any')) 
                            ? cleanName(rule.Source) 
                            : cleanName(rule.From);
-      
       const actualTarget = (rule.Destination && !rule.Destination.toLowerCase().includes('any')) 
                            ? cleanName(rule.Destination) 
                            : cleanName(rule.To);
-
       if (viewMode === 'ip') {
           setSelectedNode(actualSource);
       }
@@ -270,7 +278,7 @@ export default function App() {
 
   const openCreateModal = () => { setEditingPolicy(null); setIsModalOpen(true); };
   const openEditModal = (policy: Policy) => { setEditingPolicy(policy); setIsModalOpen(true); };
-
+  
   const handleSelectLink = (link: LinkData) => {
     if (isPathMode || isMagicMode) return;
     setSelectedLinkDetails(link);
@@ -344,11 +352,12 @@ export default function App() {
           onHoverNode={setHoveredNode}
         />
 
-        {viewMode === 'ip' && !selectedNode && (
+        {/* Mensaje de ayuda si no hay selección */}
+        {((viewMode === 'ip' || viewMode === 'hierarchy') && !selectedNode) && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0">
                 <div className="text-slate-500 text-lg font-light flex flex-col items-center gap-2">
                     <span className="text-4xl opacity-50">👆</span>
-                    <span>Select an IP from the sidebar to visualize its connections</span>
+                    <span>Select a node from the sidebar to visualize its connections</span>
                 </div>
             </div>
         )}
@@ -373,6 +382,7 @@ export default function App() {
           onClose={() => { setSelectedNode(null); setSelectedLinkDetails(null); }}
           onSelectLink={setSelectedLinkDetails}
           onEditPolicy={openEditModal}
+          onUpdateNode={handleUpdateNodeData} // <--- Pasamos el handler al panel
         />
       </div>
 
